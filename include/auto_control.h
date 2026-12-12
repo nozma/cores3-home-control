@@ -6,8 +6,13 @@ void beginAutomation();
 void updateAutomation();
 const automation::Settings& automationSettings();
 bool changeAutomation(int field, int direction);
+void applyCurrentAutomation();
 String automationStatus();
 String automationNext();
 void automationManual(light::Id id);
 
-void automationResult(light::Id id, bool success);
+void automationResult(light::Id id, bool success, bool retried);
+void automationRetrying(light::Id id);
+#ifdef MORNING_DIAGNOSTICS
+bool automationDiagnosticCommand(const char* command);
+#endif

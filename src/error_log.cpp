@@ -2,6 +2,9 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <cstring>
+#ifdef MORNING_DIAGNOSTICS
+#include "auto_control.h"
+#endif
 
 namespace {
 constexpr unsigned kCapacity = 20;
@@ -13,9 +16,22 @@ unsigned count = 0;
 bool readSlot(unsigned slot, LightingError& record) {
     char key[8];
     snprintf(key, sizeof(key), "e%02u", slot);
-    return storage.getBytesLength(key) == sizeof(record) &&
-        storage.getBytes(key, &record, sizeof(record)) == sizeof(record) &&
-        record.version == 1 && record.sequence > 0;
+    const size_t size = storage.getBytesLength(key);
+    if (size == sizeof(LightingErrorV1)) {
+        LightingErrorV1 legacy;
+        if (storage.getBytes(key, &legacy, size) != size || legacy.version != 1) return false;
+        record = {};
+        static_cast<LightingErrorV1&>(record) = legacy;
+    } else if (size == sizeof(LightingErrorV2)) {
+        LightingErrorV2 legacy;
+        if (storage.getBytes(key, &legacy, size) != size || legacy.version != 2) return false;
+        record = {};
+        static_cast<LightingErrorV2&>(record) = legacy;
+    } else if (size != sizeof(record) || storage.getBytes(key, &record, size) != size ||
+               record.version != 3) {
+        return false;
+    }
+    return record.sequence > 0;
 }
 void show() {
     if (!ready) { Serial.println("ERROR_LOG: storage unavailable"); return; }
@@ -24,11 +40,22 @@ void show() {
     for (uint32_t seq = newest >= kCapacity ? newest - kCapacity + 1 : 1; seq <= newest && seq > 0; ++seq) {
         LightingError r;
         if (!readSlot((seq - 1) % kCapacity, r) || r.sequence != seq) continue;
-        Serial.printf("ERROR_LOG: seq=%lu time=%lld uptime_ms=%lu route=%s device=%u signal=%u code=%ld elapsed_ms=%lu gap_ms=%ld rssi=%ld completed=%u/%u\n",
+        Serial.printf("ERROR_LOG: seq=%lu time=%lld uptime_ms=%lu route=%s device=%u signal=%u code=%ld elapsed_ms=%lu gap_ms=%ld rssi=%ld completed=%u/%u version=%lu automatic=%d previous_local=%d connect_ms=%ld response_wait_ms=%ld received=%d sent_bytes=%lu",
             static_cast<unsigned long>(r.sequence), static_cast<long long>(r.unixTime),
             static_cast<unsigned long>(r.uptimeMs), r.local ? "local" : "cloud",
             r.device, r.signal, static_cast<long>(r.code), static_cast<unsigned long>(r.elapsedMs),
-            static_cast<long>(r.gapMs), static_cast<long>(r.rssi), r.completed, r.total);
+            static_cast<long>(r.gapMs), static_cast<long>(r.rssi), r.completed, r.total,
+            static_cast<unsigned long>(r.version), r.version == 1 ? -1 : int(r.automatic),
+            int(r.previousLocal), static_cast<long>(r.timing.connectMs),
+            static_cast<long>(r.timing.responseWaitMs), int(r.timing.received),
+            static_cast<unsigned long>(r.timing.sentBytes));
+        if (r.retried) {
+            Serial.printf(" retry_code=%ld retry_elapsed_ms=%lu retry_connect_ms=%ld retry_response_wait_ms=%ld retry_received=%d retry_sent_bytes=%lu",
+                static_cast<long>(r.retryCode), static_cast<unsigned long>(r.retryElapsedMs),
+                static_cast<long>(r.retryTiming.connectMs), static_cast<long>(r.retryTiming.responseWaitMs),
+                int(r.retryTiming.received), static_cast<unsigned long>(r.retryTiming.sentBytes));
+        }
+        Serial.println("");
     }
     Serial.println("ERROR_LOG_END");
 }
@@ -46,7 +73,7 @@ void beginErrorLog() {
 void saveLightingError(LightingError r) {
     if (r.code >= 200 && r.code < 300) return;
     if (!ready || newest == UINT32_MAX) { Serial.println("ERROR_LOG: save unavailable"); return; }
-    r.version = 1;
+    r.version = 3;
     r.sequence = newest + 1;
     char key[8];
     snprintf(key, sizeof(key), "e%02u", (r.sequence - 1) % kCapacity);
@@ -68,6 +95,9 @@ void updateErrorLogConsole() {
         if (c == '\r' || c == '\n') {
             command[length] = '\0';
             if (!overflow && strcmp(command, "errorlog") == 0) show();
+#ifdef MORNING_DIAGNOSTICS
+            else if (!overflow) automationDiagnosticCommand(command);
+#endif
             length = 0;
             overflow = false;
         } else if (length < sizeof(command) - 1) command[length++] = c;
