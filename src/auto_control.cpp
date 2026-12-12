@@ -255,3 +255,12 @@ bool automationDiagnosticCommand(const char* command) {
     return true;
 }
 #endif
+
+int64_t nextAutomationMinute(int64_t now) {
+    if (!settings.enabled || now < 0) return -1;
+    const auto start = now > highWater ? now : highWater;
+    for (int d = 1; d <= 1440; ++d)
+        if (automation::event(settings, (start + d) % 1440, saved[0], saved[1], saved[2]))
+            return start + d;
+    return -1;
+}

@@ -1,3 +1,4 @@
+#include "muse_api.h"
 #include "lighting.h"
 #include "auto_control.h"
 #include "error_log.h"
@@ -31,7 +32,7 @@
 
 namespace {
 using namespace light;
-struct Job : Plan { Id id = Id::Kitchen; bool automatic = false; };
+struct Job : Plan { Id id = Id::Kitchen; bool automatic = false; bool fromMuse = false; };
 enum class ResultKind { Completion, RetryPending, RetryLog };
 struct Result {
     Job job;
@@ -714,7 +715,8 @@ void updateLighting() {
         if (result.completed == result.job.count) {
             if (result.job.syncLevel >= 0) estimated.brightness = result.job.syncLevel;
             if (result.job.syncColor >= 0) estimated.color = result.job.syncColor;
-            if (n == 1 && result.completed > 0) normal[1] = result.job.signals[0] == Signal::On || result.job.signals[0] == Signal::Normal;
+            if (n == 1 && result.completed > 0) normal[1] = (!result.job.fromMuse || result.completed == 1) &&
+                (result.job.signals[0] == Signal::On || result.job.signals[0] == Signal::Normal);
             notices[n] = "送信完了";
         } else {
             if (!result.error.retried) saveLightingError(result.error);
@@ -737,6 +739,7 @@ void updateLighting() {
         Serial.printf("REMO_RESULT: device=%d completed=%d/%d code=%d\n", n, result.completed, result.job.count, result.code);
         if (result.job.automatic) automationResult(result.job.id, result.completed == result.job.count && saved, result.retriedAny);
         busy[n] = false;
+        finishMuse(result.job.id, result.completed == result.job.count, saved);
         redrawLighting();
     }
     static int lastProgress[2] = {-1, -1};
@@ -893,3 +896,29 @@ bool requestBoundaryProbe(light::Signal signal) {
     return enqueue(job);
 }
 #endif
+
+bool submitMusePlan(Id id, const Plan& plan) {
+    Job job;
+    static_cast<Plan&>(job) = plan;
+    job.id = id;
+    job.fromMuse = true;
+    if (plan.count && !enqueue(job)) return false;
+    automationManual(id);
+    if (id == Id::Kitchen && plan.syncLevel >= 0) {
+        states[0].power = Power::On;
+        states[0].brightness = -1;
+    }
+    redrawLighting();
+    return true;
+}
+
+bool correctLighting(Id id, const State& state) {
+    int n = index(id);
+    if (busy[n] || !saveLightState(id, state, false)) return false;
+    automationManual(id);
+    states[n] = state;
+    normal[n] = false;
+    notices[n] = "推定状態を補正しました";
+    redrawLighting();
+    return true;
+}
