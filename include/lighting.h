@@ -18,3 +18,6 @@ bool requestAutomaticLighting(light::Id id, light::Power power, int brightness, 
 #ifdef REMO_PROBE_TEST
 bool requestBoundaryProbe(light::Signal signal);
 #endif
+
+bool submitMusePlan(light::Id id, const light::Plan& plan);
+bool correctLighting(light::Id id, const light::State& state);

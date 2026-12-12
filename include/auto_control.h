@@ -16,3 +16,5 @@ void automationRetrying(light::Id id);
 #ifdef MORNING_DIAGNOSTICS
 bool automationDiagnosticCommand(const char* command);
 #endif
+
+int64_t nextAutomationMinute(int64_t now);

@@ -1,3 +1,4 @@
+#include "muse_api.h"
 #include "alexa_control.h"
 #include "lighting.h"
 #include "auto_control.h"
@@ -77,6 +78,7 @@ bool handleLightQuery(const String& uri) {
 
 void handleRequest() {
     const String uri = server.uri();
+    if (uri.startsWith("/muse/")) return handleMuse(server);
     if (handleLightQuery(uri)) return;
     const int lights = uri.indexOf("/lights/");
     if (server.method() != HTTP_PUT || !uri.startsWith("/api/") ||
@@ -143,6 +145,8 @@ void updateAlexa() {
         if (!added) {
             alexa.addDevice(&kitchen);
             alexa.addDevice(&living);
+            const char* headers[] = {"X-API-Key", "Content-Type"};
+            server.collectHeaders(headers, 2);
             added = true;
         }
         server.onNotFound(handleRequest);

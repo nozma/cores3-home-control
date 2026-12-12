@@ -1,5 +1,6 @@
 #include <M5Unified.h>
 #include <WiFi.h>
+#include <ESPmDNS.h>
 #include "lighting.h"
 #include "auto_control.h"
 #include "alexa_control.h"
@@ -17,6 +18,8 @@ constexpr uint32_t kRetryDelayMs = 5000;
 enum class ConnectionState { Unconfigured, Connecting, Connected, Disconnected };
 ConnectionState state = ConnectionState::Unconfigured;
 uint32_t stateSince = 0;
+bool mdnsActive = false;
+uint32_t lastMdnsAttempt = 0;
 
 void drawStatus() {
     redrawLighting();
@@ -70,9 +73,19 @@ void loop() {
         if (WiFi.status() == WL_CONNECTED) {
             if (state != ConnectionState::Connected) {
                 setState(ConnectionState::Connected);
+                lastMdnsAttempt = now - kRetryDelayMs;
+            }
+            if (!mdnsActive && now - lastMdnsAttempt >= kRetryDelayMs) {
+                lastMdnsAttempt = now;
+                mdnsActive = MDNS.begin("cores3-home");
+                if (!mdnsActive) MDNS.end();
             }
         } else if (state == ConnectionState::Connected ||
                    (state == ConnectionState::Connecting && now - stateSince >= kConnectTimeoutMs)) {
+            if (mdnsActive) {
+                MDNS.end();
+                mdnsActive = false;
+            }
             WiFi.disconnect();
             setState(ConnectionState::Disconnected);
         } else if (state == ConnectionState::Disconnected && now - stateSince >= kRetryDelayMs) {
