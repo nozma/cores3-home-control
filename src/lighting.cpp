@@ -32,7 +32,15 @@
 namespace {
 using namespace light;
 struct Job : Plan { Id id = Id::Kitchen; bool automatic = false; };
-struct Result { Job job; int completed; int code; LightingError error; };
+enum class ResultKind { Completion, RetryPending, RetryLog };
+struct Result {
+    Job job;
+    int completed;
+    int code;
+    LightingError error;
+    ResultKind kind;
+    bool retriedAny;
+};
 QueueHandle_t requests = nullptr;
 QueueHandle_t results = nullptr;
 QueueHandle_t environmentResults = nullptr;
@@ -51,6 +59,10 @@ int total[2]{};
 String notices[2] = {"点灯中にキャリブレーションを押す", "照明を選んで操作してください"};
 enum class Page { Environment, Automation, Remote };
 Page page = Page::Environment;
+bool editingAutomationTimes = false;
+bool automationIssues[2]{};
+uint32_t lastTouchAt = 0;
+constexpr uint32_t kReturnToEnvironmentMs = 3 * 60 * 1000;
 // Remember the selected room independently of the top-level page.
 int selected = 0;
 M5Canvas canvas(&M5.Display);
@@ -81,9 +93,84 @@ unsigned localDuration(Signal signal) {
            signal == Signal::Warm ? REMO_LOCAL_WARM_MS : REMO_LOCAL_COOL_MS;
 }
 
-int sendLocal(Signal signal) {
+class TimedWiFiClient : public WiFiClient {
+public:
+#ifdef REMO_WRITE_COMPARISON
+    bool combined = false;
+#endif
+    LocalTiming timing;
+    uint32_t started = millis(), firstByteMs = 0;
+
+    LocalTiming finish(int code) const {
+        auto result = timing;
+        if (!result.received && code == HTTPC_ERROR_READ_TIMEOUT && result.sentBytes)
+            result.responseWaitMs = millis() - lastWriteAt;
+        return result;
+    }
+    int connect(const char* host, uint16_t port, int32_t timeout) override {
+        const uint32_t at = millis();
+        int result = WiFiClient::connect(host, port, timeout);
+        timing.connectMs = millis() - at;
+        return result;
+    }
+    size_t write(const uint8_t* data, size_t size) override {
+#ifdef REMO_WRITE_COMPARISON
+        if (combinedFailed) return 0;
+        if (combined && size >= 5 && memcmp(data, "POST ", 5) == 0) {
+            if (!request || size > kRequestCapacity) return 0;
+            memcpy(request.get(), data, size);
+            headerSize = size;
+            return size;
+        }
+        if (headerSize) {
+            if (size > kRequestCapacity - headerSize) return 0;
+            memcpy(request.get() + headerSize, data, size);
+            const size_t header = headerSize;
+            headerSize = 0;
+            const size_t sent = writeMeasured(request.get(), header + size);
+            // Do not allow HTTPClient to resend a partial combined request.
+            combinedFailed = sent != header + size;
+            return combinedFailed ? 0 : size;
+        }
+#endif
+        return writeMeasured(data, size);
+    }
+    size_t writeMeasured(const uint8_t* data, size_t size) {
+        const size_t sent = WiFiClient::write(data, size);
+        if (sent) {
+            timing.sentBytes += sent;
+            lastWriteAt = millis();
+        }
+        return sent;
+    }
+    int available() override {
+        int n = WiFiClient::available();
+        if (n > 0 && !timing.received) {
+            const uint32_t now = millis();
+            firstByteMs = now - started;
+            timing.received = true;
+            if (timing.sentBytes) timing.responseWaitMs = now - lastWriteAt;
+        }
+        return n;
+    }
+private:
+#ifdef REMO_WRITE_COMPARISON
+    static constexpr size_t kRequestCapacity = 2560;
+    std::unique_ptr<uint8_t[]> request{new (std::nothrow) uint8_t[kRequestCapacity]};
+    size_t headerSize = 0;
+    bool combinedFailed = false;
+#endif
+    uint32_t lastWriteAt = 0;
+};
+
+int sendLocal(Signal signal, LocalTiming& timing) {
     if (WiFi.status() != WL_CONNECTED) return -100;
-    WiFiClient client;
+    TimedWiFiClient client;
+#ifdef REMO_WRITE_COMPARISON
+    static unsigned attempts[10]{};
+    const unsigned iteration = attempts[static_cast<unsigned>(signal)]++ % 4;
+    client.combined = iteration == 1 || iteration == 2;
+#endif
     HTTPClient http;
     http.setConnectTimeout(800);
     // Remo may respond only after emitting the burst; allow for LAN latency too.
@@ -94,6 +181,18 @@ int sendLocal(Signal signal) {
     http.addHeader("Content-Type", "application/json");
     const uint32_t started = millis();
     int code = http.POST(String(localPayload(signal)));
+    timing = client.finish(code);
+#ifdef REMO_WRITE_COMPARISON
+    Serial.printf("WRITE_AB: mode=%s signal=%d code=%d elapsed_ms=%lu wait_ms=%ld bytes=%lu\n",
+        client.combined ? "combined" : "split", int(signal), code,
+        static_cast<unsigned long>(millis() - started), static_cast<long>(timing.responseWaitMs),
+        static_cast<unsigned long>(timing.sentBytes));
+#endif
+#ifdef MORNING_DIAGNOSTICS
+    Serial.printf("LOCAL_DIAG: signal=%d connect_ms=%lu sent_bytes=%lu received=%d first_byte_ms=%lu heap=%lu\n",
+        int(signal), static_cast<unsigned long>(timing.connectMs), static_cast<unsigned long>(timing.sentBytes),
+        timing.received, static_cast<unsigned long>(client.firstByteMs), static_cast<unsigned long>(ESP.getFreeHeap()));
+#endif
     Serial.printf("REMO_LOCAL_RESULT: signal=%d elapsed_ms=%lu code=%d\n",
                   static_cast<int>(signal), static_cast<unsigned long>(millis() - started), code);
     http.end();
@@ -210,6 +309,7 @@ void senderTask(void*) {
     Job job;
     uint32_t previousEnd = 0;
     bool attempted = false;
+    int8_t previousLocal = -1;
     while (true) {
         if (xQueueReceive(requests, &job, pdMS_TO_TICKS(100)) != pdTRUE) {
             serviceEnvironmentStorage();
@@ -222,7 +322,7 @@ void senderTask(void*) {
             }
             continue;
         }
-        Result result{job, 0, 200, {}};
+        Result result{job, 0, 200, {}, ResultKind::Completion, false};
         for (int i = 0; i < job.count; ++i) {
             // All send paths share this worker so emitted IR never overlaps.
             while (localPending && static_cast<int32_t>(localUntil - millis()) > 0)
@@ -233,6 +333,7 @@ void senderTask(void*) {
                 while (hasSent && millis() - lastSent < 1000) vTaskDelay(pdMS_TO_TICKS(20));
             const uint32_t started = millis();
             const time_t now = time(nullptr);
+            result.error = {};
             result.error.unixTime = now >= 1704067200 ? now : 0;
             result.error.uptimeMs = started;
             result.error.gapMs = attempted ? static_cast<int32_t>(started - previousEnd) : -1;
@@ -242,15 +343,49 @@ void senderTask(void*) {
             result.error.local = local;
             result.error.completed = i;
             result.error.total = job.count;
+            result.error.previousLocal = previousLocal;
+            result.error.automatic = job.automatic;
+            result.error.timing = {};
             if (local) {
-                result.code = sendLocal(job.signals[i]);
+                result.code = sendLocal(job.signals[i], result.error.timing);
+                constexpr int kMaxRetries = 5;
+                constexpr uint32_t kRetryIntervalMs = 60000;
+                for (int retry = 0; retry < kMaxRetries &&
+                     (result.code == 400 || result.code == HTTPC_ERROR_READ_TIMEOUT); ++retry) {
+                    auto& error = result.error;
+                    if (!error.retried) {
+                        error.code = result.code;
+                        error.elapsedMs = millis() - started;
+                        error.retried = true;
+                    }
+                    if (job.automatic && !result.retriedAny) {
+                        result.kind = ResultKind::RetryPending;
+                        xQueueSend(results, &result, portMAX_DELAY);
+                    }
+                    result.retriedAny = true;
+                    const uint32_t retryAfter = millis() + kRetryIntervalMs;
+                    while (static_cast<int32_t>(millis() - retryAfter) < 0)
+                        vTaskDelay(pdMS_TO_TICKS(100));
+                    const uint32_t retryStarted = millis();
+                    error.retryTiming = {};
+                    result.code = sendLocal(job.signals[i], error.retryTiming);
+                    error.retryCode = result.code;
+                    error.retryElapsedMs = millis() - retryStarted;
+                    // Save each retry with its original failure, even on recovery.
+                    result.kind = ResultKind::RetryLog;
+                    xQueueSend(results, &result, portMAX_DELAY);
+                    result.kind = ResultKind::Completion;
+                }
             } else {
                 result.code = sendSignal(job.id, job.signals[i]);
             }
             previousEnd = millis();
+            previousLocal = local;
             attempted = true;
-            result.error.elapsedMs = previousEnd - started;
-            result.error.code = result.code;
+            if (!result.error.retried) {
+                result.error.elapsedMs = previousEnd - started;
+                result.error.code = result.code;
+            }
             if (result.code < 200 || result.code >= 300) break;
             ++result.completed;
             progress[index(job.id)].store(result.completed);
@@ -421,22 +556,38 @@ void redrawLighting() {
     }
     if (page == Page::Automation) {
         const auto& cfg = automationSettings();
-        control(8, 43, 304, 29, cfg.enabled ? "自動制御：有効" : "自動制御：無効", cfg.enabled);
-        int values[] = {cfg.wake, cfg.work, cfg.bed};
+        const int values[] = {cfg.wake, cfg.work, cfg.bed};
         const char* names[] = {"起床", "終業", "就寝"};
-        for (int i=0; i<3; ++i) {
-            int y=82+i*44;
-            constexpr uint32_t rowBg = 0x1d2b2a;
-            d.fillRoundRect(8, y-4, 304, 40, 6, rowBg);
+        if (editingAutomationTimes) {
+            control(8, 43, 80, 29, "戻る");
             d.setFont(&fonts::efontJA_16);
-            label(names[i], 33, y+16, text, rowBg);
-            d.setFont(&fonts::efontJA_12);
-            control(80,y,48,32,"−");
-            char value[8]; snprintf(value,sizeof(value),"%02d:%02d",values[i]/60,values[i]%60);
+            label("時刻設定", 160, 57, text, bg);
+            for (int i=0; i<3; ++i) {
+                const int y=82+i*44;
+                constexpr uint32_t rowBg = 0x1d2b2a;
+                d.fillRoundRect(8, y-4, 304, 40, 6, rowBg);
+                d.setFont(&fonts::efontJA_16);
+                label(names[i], 33, y+16, text, rowBg);
+                d.setFont(&fonts::efontJA_12);
+                control(80,y,48,32,"−");
+                char value[8]; snprintf(value,sizeof(value),"%02d:%02d",values[i]/60,values[i]%60);
+                d.setFont(&fonts::efontJA_16);
+                label(value,192,y+16,text,rowBg);
+                d.setFont(&fonts::efontJA_12);
+                control(264,y,48,32,"＋");
+            }
+        } else {
+            control(8, 43, 304, 29, cfg.enabled ? "自動制御：有効" : "自動制御：無効", cfg.enabled);
             d.setFont(&fonts::efontJA_16);
-            label(value,192,y+16, text, rowBg);
+            for (int i=0; i<3; ++i) {
+                char summary[24];
+                snprintf(summary, sizeof(summary), "%s %02d:%02d", names[i], values[i]/60, values[i]%60);
+                label(summary, 58+i*102, 92, text, bg);
+            }
             d.setFont(&fonts::efontJA_12);
-            control(264,y,48,32,"＋");
+            control(8, 111, 304, 35, "時刻設定");
+            control(8, 154, 304, 42, "現在の時刻に合わせる");
+            label(automationNext(), 160, 210, muted, bg);
         }
         drawFooter(automationStatus());
         if (canvasReady) canvas.pushSprite(0,0);
@@ -518,6 +669,17 @@ void beginLighting() {
     Serial.printf("LOCAL_IR_READY: %d\n", REMO_LOCAL_HOST[0] && REMO_LOCAL_UP[0] && REMO_LOCAL_DOWN[0] && REMO_LOCAL_WARM[0] && REMO_LOCAL_COOL[0]);
 }
 
+void showAutomationOutcome(light::Id id, bool issue, bool recovered) {
+    automationIssues[index(id)] = issue;
+    if (issue) {
+        page = Page::Automation;
+        editingAutomationTimes = false;
+    } else if (recovered && !automationIssues[0] && !automationIssues[1]) {
+        page = Page::Environment;
+        editingAutomationTimes = false;
+    }
+}
+
 void updateLighting() {
     EnvironmentSample sample;
     if (environmentResults && xQueueReceive(environmentResults, &sample, 0) == pdTRUE) {
@@ -534,6 +696,15 @@ void updateLighting() {
     if (clock!=lastClock) { lastClock=clock; redrawLighting(); }
     Result result;
     if (results && xQueueReceive(results, &result, 0) == pdTRUE) {
+        if (result.kind == ResultKind::RetryLog) {
+            saveLightingError(result.error);
+            return;
+        }
+        if (result.kind == ResultKind::RetryPending) {
+            automationRetrying(result.job.id);
+            redrawLighting();
+            return;
+        }
         int n = index(result.job.id);
         auto& estimated = states[n];
         for (int i = 0; i < result.completed; ++i) {
@@ -546,7 +717,7 @@ void updateLighting() {
             if (n == 1 && result.completed > 0) normal[1] = result.job.signals[0] == Signal::On || result.job.signals[0] == Signal::Normal;
             notices[n] = "送信完了";
         } else {
-            saveLightingError(result.error);
+            if (!result.error.retried) saveLightingError(result.error);
             Signal failed = result.job.signals[result.completed];
             if (n == 0) uncertain(estimated, failed);
             else {
@@ -564,7 +735,7 @@ void updateLighting() {
                       n, saved, static_cast<int>(estimated.power), estimated.brightness,
                       estimated.color, normal[n]);
         Serial.printf("REMO_RESULT: device=%d completed=%d/%d code=%d\n", n, result.completed, result.job.count, result.code);
-        if (result.job.automatic) automationResult(result.job.id, result.completed == result.job.count && saved);
+        if (result.job.automatic) automationResult(result.job.id, result.completed == result.job.count && saved, result.retriedAny);
         busy[n] = false;
         redrawLighting();
     }
@@ -574,24 +745,43 @@ void updateLighting() {
         redrawLighting();
     }
     const auto touch = M5.Touch.getDetail();
+    const uint32_t now = millis();
+    if (touch.isPressed() || touch.wasPressed()) lastTouchAt = now;
+    if (page != Page::Environment && !automationIssues[0] && !automationIssues[1] &&
+        now - lastTouchAt >= kReturnToEnvironmentMs) {
+        page = Page::Environment;
+        editingAutomationTimes = false;
+        redrawLighting();
+    }
     if (!touch.wasPressed()) return;
     // CoreS3 SE's touch panel extends 40 pixels below the visible LCD.
     if (touch.y >= 240 && touch.y < 280 && touch.x >= 0 && touch.x < 320) {
         page = static_cast<Page>(touch.x * 3 / 320);
+        editingAutomationTimes = false;
         redrawLighting();
         return;
     }
     if (touch.y >= 8 && touch.y < 34 && touch.x >= 8 && touch.x < 280) {
         page = static_cast<Page>((touch.x - 8) / 92);
+        editingAutomationTimes = false;
         redrawLighting();
         return;
     }
     if (page == Page::Automation) {
-        if (touch.y >= 43 && touch.y < 72) changeAutomation(0,0);
-        for (int i=0; i<3; ++i) {
-            if (touch.y < 82+i*44 || touch.y >= 114+i*44) continue;
-            if (touch.x >= 80 && touch.x < 128) changeAutomation(i+1,-1);
-            if (touch.x >= 264 && touch.x < 312) changeAutomation(i+1,1);
+        if (touch.x < 8 || touch.x >= 312) return;
+        if (editingAutomationTimes) {
+            if (touch.x < 88 && touch.y >= 43 && touch.y < 72) editingAutomationTimes = false;
+            for (int i=0; i<3; ++i) {
+                if (touch.y < 82+i*44 || touch.y >= 114+i*44) continue;
+                if (touch.x >= 80 && touch.x < 128) changeAutomation(i+1,-1);
+                if (touch.x >= 264) changeAutomation(i+1,1);
+            }
+        } else if (touch.y >= 43 && touch.y < 72) {
+            changeAutomation(0,0);
+        } else if (touch.y >= 111 && touch.y < 146) {
+            editingAutomationTimes = true;
+        } else if (touch.y >= 154 && touch.y < 196) {
+            applyCurrentAutomation();
         }
         redrawLighting();
         return;
@@ -689,3 +879,17 @@ bool requestAutomaticLighting(Id id, Power power, int brightness, int color,
     redrawLighting();
     return accepted;
 }
+
+
+
+#ifdef REMO_PROBE_TEST
+bool requestBoundaryProbe(light::Signal signal) {
+    const auto state = getLightingState(light::Id::Living);
+    if (state.power != light::Power::On || isLightingBusy(light::Id::Kitchen) ||
+        (signal == light::Signal::Down && state.brightness < 0)) return false;
+    Job job;
+    job.id = light::Id::Living;
+    job.signals[job.count++] = signal;
+    return enqueue(job);
+}
+#endif

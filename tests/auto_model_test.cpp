@@ -45,6 +45,16 @@ int main() {
     auto morning=plan(Id::Living,off,Power::On,2,0,false,true,2,0);
     assert(morning.valid && morning.count==1 && morning.signals[0]==Signal::Normal);
     assert(morning.syncLevel==2 && morning.syncColor==0);
+    // Uninterrupted automation saves the minimum/warmest bedtime state. Normal
+    // restores it without calibration; the first dawn event changes both axes.
+    auto savedMinimum=plan(Id::Living,off,Power::On,0,0,false,true,0,0);
+    assert(savedMinimum.count==1 && savedMinimum.signals[0]==Signal::Normal);
+    assert(savedMinimum.syncLevel==0 && savedMinimum.syncColor==0);
+    State minimum{Power::On,0,0};
+    for(int elapsed=1;elapsed<12;++elapsed) assert(!event(s,s.wake+elapsed,1,0,0));
+    assert(event(s,s.wake+12,1,0,0));
+    auto firstDawnStep=plan(Id::Living,minimum,Power::On,ramp(0,5,12),ramp(0,5,12),false,false,0,0);
+    assert(firstDawnStep.count==2 && firstDawnStep.signals[0]==Signal::Up && firstDawnStep.signals[1]==Signal::Cool);
     State on{Power::On,2,0};
     auto next=plan(Id::Living,on,Power::On,2,1,false,true,2,0);
     assert(next.count==1 && next.signals[0]==Signal::Cool);
