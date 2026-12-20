@@ -1,8 +1,15 @@
 # Muse 照明API v1
 
-同じLANから `http://cores3-home.local/muse/v1/state` で状態を取得できる。Wi-Fi接続時にmDNSを開始し、再接続時にも名前を登録する。Macの中継では接続ごとにこのホスト名を解決する。マルチキャストが遮断されたネットワークや同名の機器がある環境では利用できない場合がある。HTTP 80番をAlexaと共用し、外部公開やポート転送はしない。HTTPのためキーも平文で流れる。
+## 接続と認証
 
-`include/muse_secrets.example.h` をGit管理外の `include/muse_secrets.h` にコピーし、`MUSE_API_KEY` に専用のランダムなキーを設定してビルド・書き込みする。全要求に `X-API-Key: <設定したキー>` を付ける。空キーなら無効。空キーかつ `MUSE_ALLOW_UNAUTHENTICATED = true` の場合だけ認証なしで有効になる。
+このリポジトリに含まれるのは CoreS3 上で動く HTTP API。LAN 内のクライアントから直接利用できる。外部アプリから中継サービスを経由する構成も可能で、その場合は中継サービスを別途用意する。
+
+- 接続先は CoreS3 の LAN 内アドレス、ポートは Alexa と共用の TCP 80。Wi-Fi 接続時と再接続時に、`src/main.cpp` の `MDNS.begin` で指定した名前を mDNS に登録する。名前に `.local` を付けて解決できない場合は、同名の機器やマルチキャストの制限を確認する。
+- `include/muse_secrets.example.h` を Git 管理外の `include/muse_secrets.h` にコピーし、`MUSE_API_KEY` に専用のランダムなキーを設定してビルド・書き込みする。クライアントは安全な保管先からキーを読み出し、各要求の `X-API-Key` ヘッダーに設定する。コマンド引数やログには残さない。
+- キーが空なら既定で無効。空キーかつ `MUSE_ALLOW_UNAUTHENTICATED = true` のときだけ認証なしで有効になる。
+- HTTP ではキーや照明状態、予定が平文で流れる。信頼できる LAN 内で使い、外部公開やポート転送は行わない。中継を使う場合も、ヘッダーや状態応答をログに記録しない。
+
+以下の時刻と状態はすべて架空の例。
 
 ## 状態取得
 
@@ -10,11 +17,11 @@
 
 ```json
 {
-  "nowJst":"16:45",
+  "nowJst":"15:15",
   "kitchen":{"power":"on","brightness":100,"confirmed":true,"busy":false},
   "living":{"power":"on","brightness":null,"color":null,"confirmed":false,"busy":false},
-  "automation":{"enabled":true,"wake":"06:30","work":"17:00","bed":"23:00",
-    "next":{"time":"17:00","daysAhead":0,"action":"evening"}}
+  "automation":{"enabled":true,"wake":"07:15","work":"16:30","bed":"22:15",
+    "next":{"time":"16:30","daysAhead":0,"action":"evening"}}
 }
 ```
 

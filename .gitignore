@@ -13,6 +13,9 @@
 build/
 cmake-build-*/
 sdkconfig.old
+firmware.bin
+firmware.elf
+firmware.map
 
 # Local configuration and secrets
 .env
@@ -21,7 +24,9 @@ sdkconfig.old
 secrets.h
 secrets.local.h
 remo_secrets.h
+environment_secrets.h
 living_secrets.h
+muse_secrets.h
 remo_local.h
 .local/
 __pycache__/
@@ -29,4 +34,3 @@ __pycache__/
 
 # Logs
 *.log
-muse_secrets.h
