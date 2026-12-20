@@ -4,6 +4,9 @@
 #include <cmath>
 #include <cstring>
 
+constexpr int kEnvironmentNameMismatch = -104;
+constexpr int kEnvironmentUnconfigured = -106;
+
 struct EnvironmentSample {
     float values[4]{};
     char timestamps[4][25]{};
@@ -11,14 +14,18 @@ struct EnvironmentSample {
     int code = 0;
 };
 
-// Match the existing sensor Remo explicitly; never choose an arbitrary account device.
-inline EnvironmentSample parseEnvironment(JsonArray devices) {
+// Only a single exact match is safe, even when the account has just one device.
+inline EnvironmentSample parseEnvironment(JsonArray devices, const char* targetName) {
     EnvironmentSample sample;
-    sample.code = -104;
+    if (!targetName || !targetName[0]) {
+        sample.code = kEnvironmentUnconfigured;
+        return sample;
+    }
+    sample.code = kEnvironmentNameMismatch;
     JsonObject target;
     unsigned matches = 0;
     for (JsonObject device : devices) {
-        if (std::strcmp(device["name"] | "", "remo") == 0) {
+        if (std::strcmp(device["name"] | "", targetName) == 0) {
             target = device;
             ++matches;
         }

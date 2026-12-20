@@ -7,6 +7,11 @@
 #include "environment_model.h"
 #include "environment_control.h"
 #include "remo_ca.h"
+#if __has_include("environment_secrets.h")
+#include "environment_secrets.h"
+#else
+#include "environment_secrets.example.h"
+#endif
 #if __has_include("remo_local.h")
 #include "remo_local.h"
 #else
@@ -291,7 +296,7 @@ void fetchEnvironment() {
                 if (deserializeJson(doc, http.getString(), DeserializationOption::Filter(filter)) ||
                     !doc.is<JsonArray>()) sample.code = -103;
                 else {
-                    sample = parseEnvironment(doc.as<JsonArray>());
+                    sample = parseEnvironment(doc.as<JsonArray>(), REMO_ENVIRONMENT_NAME);
                 }
             }
             http.end();
@@ -314,7 +319,7 @@ void senderTask(void*) {
     while (true) {
         if (xQueueReceive(requests, &job, pdMS_TO_TICKS(100)) != pdTRUE) {
             serviceEnvironmentStorage();
-            if (environmentResults && REMO_ACCESS_TOKEN[0] &&
+            if (environmentResults &&
                 WiFi.status() == WL_CONNECTED && time(nullptr) >= 1704067200 &&
                 (!environmentAttempted || millis() - environmentFetchedAt >= kEnvironmentInterval)) {
                 environmentAttempted = true;
@@ -644,7 +649,13 @@ void redrawLighting() {
 
 void beginLighting() {
     beginLightStorage();
-    beginEnvironmentHistory();
+    if (REMO_ACCESS_TOKEN[0] && REMO_ENVIRONMENT_NAME[0]) {
+        beginEnvironmentHistory();
+        environmentResults = xQueueCreate(1, sizeof(EnvironmentSample));
+        if (!environmentResults) environmentCode = -105;
+    } else {
+        environmentCode = kEnvironmentUnconfigured;
+    }
     for (int n = 0; n < 2; ++n) {
         const bool restored = loadLightState(static_cast<Id>(n), states[n], normal[n]);
         if (restored)
@@ -655,10 +666,8 @@ void beginLighting() {
     }
     canvas.setColorDepth(16);
     canvasReady = canvas.createSprite(M5.Display.width(), M5.Display.height()) != nullptr;
-    environmentResults = xQueueCreate(1, sizeof(EnvironmentSample));
     requests = xQueueCreate(2, sizeof(Job));
     results = xQueueCreate(2, sizeof(Result));
-    if (!environmentResults) environmentCode = -105;
     if (!requests || !results ||
         xTaskCreate(senderTask, "remo", 12288, nullptr, 1, nullptr) != pdPASS) {
         requests = nullptr;
@@ -691,7 +700,7 @@ void updateLighting() {
         }
         if (page == Page::Environment) redrawLighting();
     }
-    if (updateEnvironmentHistory(time(nullptr)) && page == Page::Environment) redrawLighting();
+    if (environmentResults && updateEnvironmentHistory(time(nullptr)) && page == Page::Environment) redrawLighting();
     static String lastClock;
     String clock=footerClock();
     if (clock!=lastClock) { lastClock=clock; redrawLighting(); }

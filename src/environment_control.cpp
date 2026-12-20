@@ -112,6 +112,7 @@ String drawEnvironmentGraph(lgfx::LGFXBase& d,const EnvironmentSample& sample,in
             d.drawString(axis==3?motion:value(axis),x+18,y);
         }
     }
+    if(code==kEnvironmentUnconfigured)return "環境センサー未設定";
     const uint32_t now=time(nullptr);
     if(now<1704067200)return "時刻同期待ち";
     constexpr int left=43,top=134;
@@ -186,6 +187,7 @@ String drawEnvironmentGraph(lgfx::LGFXBase& d,const EnvironmentSample& sample,in
     if(!storageReady || storageFailed)return "履歴保存不可：画面の記録は継続";
     if(!connected)return "Wi-Fi未接続：前回値を表示";
     if(code==429)return "API制限：取得を保留中";
+    if(code==kEnvironmentNameMismatch)return "センサー登録名を確認してください";
     if(code && code!=200)return "取得失敗：前回値を表示";
     if(!code)return "環境情報を取得しています";
     return "";
