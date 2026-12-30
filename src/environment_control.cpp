@@ -1,7 +1,8 @@
+#include "ui_render.h"
 #include "environment_control.h"
 #include "environment_curve.h"
 #include <LittleFS.h>
-#include <esp_partition.h>
+#include "device_storage.h"
 #include <atomic>
 #include <memory>
 #include <ctime>
@@ -17,25 +18,10 @@ uint32_t utcStamp(const char* stamp) {
     // main.cpp configures the system timezone as UTC.
     auto t=mktime(&parsed);return t>=1704067200 ? uint32_t(t) : 0;
 }
-bool erasedPartition() {
-    const auto* p=esp_partition_find_first(ESP_PARTITION_TYPE_DATA,ESP_PARTITION_SUBTYPE_DATA_SPIFFS,"spiffs");
-    if(!p)return false;
-    std::unique_ptr<uint8_t[]> bytes(new(std::nothrow) uint8_t[4096]);
-    if(!bytes)return false;
-    for(size_t offset=0;offset<p->size;offset+=4096) {
-        size_t n=std::min(size_t(4096),p->size-offset);
-        if(esp_partition_read(p,offset,bytes.get(),n)!=ESP_OK)return false;
-        for(size_t i=0;i<n;++i)if(bytes[i]!=0xff)return false;
-    }
-    return true;
-}
 void path(char* out,unsigned slot,unsigned bank) {snprintf(out,24,"/env-%02u-%u.bin",slot,bank);}
 }
 void beginEnvironmentHistory() {
-    // Do not change the partition table or format existing/unrecognised data.
-    bool mounted=LittleFS.begin(false,"/env-history",4,"spiffs");
-    if(!mounted && erasedPartition() && LittleFS.format())
-        mounted=LittleFS.begin(false,"/env-history",4,"spiffs");
+    const bool mounted = beginDeviceStorage();
     storageReady=mounted;
     unsigned restored=0;
     if(mounted)for(unsigned slot=0;slot<48;++slot)for(unsigned bank=0;bank<2;++bank) {
@@ -102,13 +88,13 @@ String drawEnvironmentGraph(lgfx::LGFXBase& d,const EnvironmentSample& sample,in
     d.setTextDatum(middle_left);
     for(int group=0;group<2;++group) {
         int x=8+group*155;uint32_t fill=(brightness==(group==1))?0x30434c:0x1d2d28;
-        d.fillRoundRect(x,42,149,66,5,fill);
-        d.setFont(&fonts::efontJA_12);d.setTextColor(muted,fill);
+        d.fillSmoothRoundRect(x,42,149,66,5,fill);
+        d.setFont(ui::small());d.setTextColor(muted,fill);
         d.drawString(group==0?"温湿度":"明るさ・人感",x+8,54);
         for(int row=0;row<2;++row) {
             int y=74+row*21;int axis=group*2+row;
-            d.fillRoundRect(x+8,y-8,3,16,1,colors[axis]);
-            d.setFont(&fonts::efontJA_16);d.setTextColor(text,fill);
+            d.fillSmoothRoundRect(x+8,y-8,3,16,1,colors[axis]);
+            d.setFont(ui::large());d.setTextColor(text,fill);
             d.drawString(axis==3?motion:value(axis),x+18,y);
         }
     }
@@ -119,7 +105,7 @@ String drawEnvironmentGraph(lgfx::LGFXBase& d,const EnvironmentSample& sample,in
     const int right=brightness?308:276,bottom=brightness?170:190;
     const uint32_t endSlot=now/300,startSlot=endSlot>288?endSlot-288:1;
     auto px=[&](uint32_t slot){return left+int((int64_t(slot)-startSlot)*(right-left)/288);};
-    d.setFont(&fonts::efontJA_12);
+    d.setFont(ui::small());
     d.drawRect(left,top,right-left+1,bottom-top+1,uint32_t{0x34453e});
     bool any=false;
     for(int line=0;line<(brightness?1:2);++line) {
@@ -139,7 +125,7 @@ String drawEnvironmentGraph(lgfx::LGFXBase& d,const EnvironmentSample& sample,in
         auto py=[&](float v){return bottom-2-int((v-low)/(high-low)*(bottom-top-4));};
         d.setTextColor(colors[axis],bg);
         d.setTextDatum(line==1?middle_right:middle_left);
-        d.drawString(brightness?"センサー値":line==0?"温度 ℃":"湿度 %",line==1?312:8,125);
+        d.drawString(brightness?"センサー値":line==0?"温度 ℃":"湿度 %",line==1?312:8,120);
         for(int tick=0;tick<3;++tick) {
             float n=low+(high-low)*tick/2;int y=py(n);
             d.setTextDatum(line==1?middle_left:middle_right);
@@ -152,7 +138,7 @@ String drawEnvironmentGraph(lgfx::LGFXBase& d,const EnvironmentSample& sample,in
                 const int y=py(v);
                 const bool visible=line==0 || ((x-left)%5)<3;
                 if(connect && visible && (line==0 || ((oldX-left)%5)<3))
-                    d.drawLine(oldX,oldY,x,y,colors[axis]);
+                    d.drawSmoothLine(oldX,oldY,x,y,colors[axis]);
                 else if(visible)d.drawPixel(x,y,colors[axis]);
                 oldX=x;oldY=y;any=true;
             });
@@ -163,7 +149,7 @@ String drawEnvironmentGraph(lgfx::LGFXBase& d,const EnvironmentSample& sample,in
             oldX=left+int(std::lround(float(endSlot-1-startSlot)*(right-left)/288));
             oldY=py(latest);
         }
-        if(previous)d.fillCircle(oldX,oldY,2,colors[axis]);
+        if(previous)d.fillSmoothCircle(oldX,oldY,2,colors[axis]);
     }
     if(brightness) {
         constexpr int bandY=187,bandH=8;

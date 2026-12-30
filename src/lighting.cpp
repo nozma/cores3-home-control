@@ -1,5 +1,9 @@
+#include "habits.h"
+#include "ui_render.h"
 #include "muse_api.h"
 #include "lighting.h"
+#include "tab_navigation.h"
+#include "muse_dashboard.h"
 #include "auto_control.h"
 #include "error_log.h"
 #include "light_storage.h"
@@ -63,12 +67,13 @@ bool normal[2]{};
 std::atomic<int> progress[2]{};
 int total[2]{};
 String notices[2] = {"点灯中にキャリブレーションを押す", "照明を選んで操作してください"};
-enum class Page { Environment, Automation, Remote };
-Page page = Page::Environment;
+using navigation::Page;
+constexpr int tabWidth = 68;
+Page page = Page::Muse;
 bool editingAutomationTimes = false;
 bool automationIssues[2]{};
 uint32_t lastTouchAt = 0;
-constexpr uint32_t kReturnToEnvironmentMs = 3 * 60 * 1000;
+constexpr uint32_t kReturnToMuseMs = 3 * 60 * 1000;
 // Remember the selected room independently of the top-level page.
 int selected = 0;
 M5Canvas canvas(&M5.Display);
@@ -403,7 +408,7 @@ void senderTask(void*) {
 void button(int x, int y, int width, const char* label, uint32_t color = TFT_DARKGREY) {
     auto& d = drawingSurface();
     uint32_t background = busy[selected] ? TFT_DARKGREY : color;
-    d.fillRoundRect(x, y, width, 31, 4, background);
+    d.fillSmoothRoundRect(x, y, width, 31, 4, background);
     d.setTextColor(TFT_WHITE, background);
     d.drawString(label, x + width / 2, y + 15);
 }
@@ -481,24 +486,24 @@ String footerClock() {
 void drawFooter(String message) {
     auto& d=drawingSurface();
     constexpr uint32_t bg=0x111e1c, accent=0xc8dda7, muted=0x95aba0;
-    d.setFont(&fonts::efontJA_12);
+    d.setFont(ui::small());
     d.setTextSize(1);
     String clock=footerClock();
     // Give long messages the entire footer instead of abbreviating them.
     int messageWidth=d.textWidth(message);
-    d.setFont(&fonts::efontJA_16);
+    d.setFont(ui::large());
     int clockWidth=d.textWidth(clock);
-    d.setFont(&fonts::efontJA_12);
+    d.setFont(ui::small());
     bool showClock=messageWidth+clockWidth+8<=300;
     d.drawFastHLine(10,219,300,uint32_t{0x25302c});
     d.setTextDatum(middle_left); d.setTextColor(accent,bg);
     d.drawString(message,10,230);
     if (showClock) {
-        d.setFont(&fonts::efontJA_16);
+        d.setFont(ui::large());
         d.setTextDatum(middle_right); d.setTextColor(muted,bg);
         d.drawString(clock,310,230);
     }
-    d.setFont(&fonts::efontJA_12);
+    d.setFont(ui::small());
     d.setTextDatum(middle_center);
 }
 }
@@ -509,7 +514,7 @@ void redrawLighting() {
     constexpr uint32_t text = 0xe9f0e9, muted = 0x95aba0, selectedBg = 0x30434c;
     d.fillScreen(bg);
     d.setTextSize(1);
-    d.setFont(&fonts::efontJA_12);
+    d.setFont(ui::small());
     d.setTextDatum(middle_center);
     auto label = [&](const String& value, int x, int y, uint32_t color = 0xe9f0e9,
                      uint32_t background = 0x111e1c) {
@@ -525,35 +530,31 @@ void redrawLighting() {
                        const ControlPalette* palette = nullptr) {
         uint32_t fill = palette ? (active ? palette->active : palette->button) :
                         secondary ? 0x1b2b26 : active ? accent : surface;
-        d.fillRoundRect(x, y, w, h, 5, fill);
+        d.fillSmoothRoundRect(x, y, w, h, 5, fill);
         const bool sending = page == Page::Remote && busy[selected];
         d.setTextColor(active ? (palette ? palette->ink : bg) : sending ? muted :
                        palette ? palette->text : secondary ? 0xa7baac : text, fill);
-        d.setFont(&fonts::efontJA_16);
-        d.drawString(value, x + w / 2, y + h / 2 - (hint.length() ? 8 : 0));
-        d.setFont(&fonts::efontJA_12);
+        d.setFont(ui::large());
+        d.drawString(value, x + w / 2, y + h / 2 - (hint.length() ? 7 : 0));
+        d.setFont(ui::small());
         if (hint.length()) {
-            d.setTextColor(palette ? palette->caption : muted, fill);
-            d.drawString(hint, x + w / 2, y + h / 2 + 10);
+            d.setTextColor(palette ? palette->caption : muted);
+            d.drawString(hint, x + w / 2, y + h / 2 + 9);
         }
     };
-    for (int n = 0; n < 3; ++n) {
+    const char* tabs[] = {"Muse", "環境", "自動制御", "リモコン"};
+    for (int n = 0; n < 4; ++n) {
         const bool active = static_cast<int>(page) == n;
-        d.fillRoundRect(8 + n * 92, 8, 88, 26, 6, active ? selectedBg : bg);
+        d.fillSmoothRoundRect(8 + n * tabWidth, 8, tabWidth - 4, 26, 6, active ? selectedBg : bg);
         d.setTextColor(active ? text : muted, active ? selectedBg : bg);
-        d.drawString(n == 0 ? "環境" : n == 1 ? "自動制御" : "リモコン", 52 + n * 92, 21);
+        d.drawString(tabs[n], 40 + n * tabWidth, 21);
     }
     bool connected = WiFi.status() == WL_CONNECTED;
-    const uint32_t wifiColor = connected ? uint32_t{0xb9d58d} : uint32_t{0x819087};
-    d.drawArc(298, 28, 13, 11, 225, 315, wifiColor);
-    d.drawArc(298, 28, 8, 6, 225, 315, wifiColor);
-    d.fillCircle(298, 27, 2, wifiColor);
-    if (!connected) {
-        // Clear a gap behind the slash so the disconnected state stays legible.
-        d.drawLine(287, 13, 307, 30, bg);
-        d.drawLine(287, 14, 307, 31, bg);
-        d.drawLine(287, 12, 307, 29, wifiColor);
-        d.drawLine(287, 13, 307, 30, wifiColor);
+    ui::wifi(d, connected);
+    if (page == Page::Muse) {
+        drawFooter(muse_dashboard::draw(d));
+        if (canvasReady) canvas.pushSprite(0, 0);
+        return;
     }
     if (page == Page::Environment) {
         drawFooter(drawEnvironmentGraph(d, environment, environmentCode, connected, environmentBrightness));
@@ -566,31 +567,31 @@ void redrawLighting() {
         const char* names[] = {"起床", "終業", "就寝"};
         if (editingAutomationTimes) {
             control(8, 43, 80, 29, "戻る");
-            d.setFont(&fonts::efontJA_16);
+            d.setFont(ui::large());
             label("時刻設定", 160, 57, text, bg);
             for (int i=0; i<3; ++i) {
                 const int y=82+i*44;
                 constexpr uint32_t rowBg = 0x1d2b2a;
-                d.fillRoundRect(8, y-4, 304, 40, 6, rowBg);
-                d.setFont(&fonts::efontJA_16);
+                d.fillSmoothRoundRect(8, y-4, 304, 40, 6, rowBg);
+                d.setFont(ui::large());
                 label(names[i], 33, y+16, text, rowBg);
-                d.setFont(&fonts::efontJA_12);
+                d.setFont(ui::small());
                 control(80,y,48,32,"−");
                 char value[8]; snprintf(value,sizeof(value),"%02d:%02d",values[i]/60,values[i]%60);
-                d.setFont(&fonts::efontJA_16);
+                d.setFont(ui::large());
                 label(value,192,y+16,text,rowBg);
-                d.setFont(&fonts::efontJA_12);
+                d.setFont(ui::small());
                 control(264,y,48,32,"＋");
             }
         } else {
             control(8, 43, 304, 29, cfg.enabled ? "自動制御：有効" : "自動制御：無効", cfg.enabled);
-            d.setFont(&fonts::efontJA_16);
+            d.setFont(ui::large());
             for (int i=0; i<3; ++i) {
                 char summary[24];
                 snprintf(summary, sizeof(summary), "%s %02d:%02d", names[i], values[i]/60, values[i]%60);
                 label(summary, 58+i*102, 92, text, bg);
             }
-            d.setFont(&fonts::efontJA_12);
+            d.setFont(ui::small());
             control(8, 111, 304, 35, "時刻設定");
             control(8, 154, 304, 42, "現在の時刻に合わせる");
             label(automationNext(), 160, 210, muted, bg);
@@ -600,45 +601,47 @@ void redrawLighting() {
         return;
     }
     // Room navigation stays enabled while either light is sending.
-    d.fillRoundRect(8, 42, 304, 28, 6, uint32_t{0x1b2b26});
+    d.fillSmoothRoundRect(8, 42, 304, 28, 6, uint32_t{0x1b2b26});
     for (int n = 0; n < 2; ++n) {
         const uint32_t fill = selected == n ? selectedBg : uint32_t{0x1b2b26};
-        d.fillRoundRect(10 + n * 154, 44, 146, 24, 5, fill);
+        d.fillSmoothRoundRect(10 + n * 154, 44, 146, 24, 5, fill);
         d.setTextColor(selected == n ? text : muted, fill);
         d.drawString(n == 0 ? "キッチン" : "リビング", 83 + n * 154, 56);
     }
     const auto& state = states[selected];
-    d.fillRoundRect(8, 76, 304, 34, 7, powerColors.panel);
+    d.fillSmoothRoundRect(8, 76, 304, 34, 7, powerColors.panel);
     for (int i = 0; i < 3; ++i) {
         Power power = i == 0 ? Power::On : i == 1 ? Power::Night : Power::Off;
         control(12 + i * 100, 80, 96, 26,
                 i == 0 ? "点灯" : i == 1 ? "常夜灯" : "消灯", state.power == power, false, "", &powerColors);
     }
     if (selected == 0) {
-        d.fillRoundRect(8, 116, 304, 44, 7, brightnessColors.panel);
+        d.fillSmoothRoundRect(8, 116, 304, 44, 7, brightnessColors.panel);
         for (int i = 0; i < 5; ++i) {
             control(12 + i * 60, 120, 56, 36, String((i + 1) * 20) + "%", state.brightness == i,
                     false, "", &brightnessColors);
         }
-        d.fillRoundRect(8, 174, 304, 42, 7, utilityColors.panel);
+        d.fillSmoothRoundRect(8, 174, 304, 42, 7, utilityColors.panel);
         control(12, 178, 184, 34, "キャリブレーション", false, true, "点灯中に押す", &utilityColors);
         control(200, 178, 108, 34, "電源ボタン", false, true, "", &utilityColors);
     } else {
         constexpr uint32_t colors[] = {0xffbd6b, 0xffd08c, 0xffdfb0, 0xffeacb, 0xfff2e3, 0xf4f8ff};
-        d.fillRoundRect(8, 116, 304, 32, 7, brightnessColors.panel);
-        d.fillRoundRect(8, 154, 304, 32, 7, uint32_t{0x242b32});
+        d.fillSmoothRoundRect(8, 116, 304, 32, 7, brightnessColors.panel);
+        d.fillSmoothRoundRect(8, 154, 304, 32, 7, uint32_t{0x242b32});
         for (int i = 0; i < 6; ++i) {
             int x = 12 + i * 50;
             control(x, 120, 46, 24, String(i * 20) + "%", state.brightness == i, false, "", &brightnessColors);
-            d.fillRoundRect(x, 158, 46, 24, 4, colors[i]);
             if (state.color == i) {
-                d.drawRoundRect(x, 158, 46, 24, 4, accent);
-                d.drawRoundRect(x + 1, 159, 44, 22, 3, bg);
-                d.drawLine(x + 15, 169, x + 19, 173, bg);
-                d.drawLine(x + 19, 173, x + 26, 165, bg);
+                d.fillSmoothRoundRect(x, 158, 46, 24, 4, accent);
+                d.fillSmoothRoundRect(x + 1, 159, 44, 22, 3, bg);
+                d.fillSmoothRoundRect(x + 2, 160, 42, 20, 2, colors[i]);
+                d.drawSmoothLine(x + 15, 169, x + 19, 173, bg);
+                d.drawSmoothLine(x + 19, 173, x + 26, 165, bg);
+            } else {
+                d.fillSmoothRoundRect(x, 158, 46, 24, 4, colors[i]);
             }
         }
-        d.fillRoundRect(8, 192, 304, 26, 7, utilityColors.panel);
+        d.fillSmoothRoundRect(8, 192, 304, 26, 7, utilityColors.panel);
         control(12, 194, 144, 22, "全灯", false, false, "", &utilityColors);
         control(164, 194, 144, 22, "普段", false, false, "", &utilityColors);
     }
@@ -674,6 +677,7 @@ void beginLighting() {
         environmentCode = -105;
         notices[0] = notices[1] = "送信機能を開始できません";
     }
+    muse_dashboard::begin();
     redrawLighting();
     Serial.printf("LIGHTING_READY: kitchen=%d living=%d\n", configured(Id::Kitchen), configured(Id::Living));
     Serial.printf("LOCAL_IR_READY: %d\n", REMO_LOCAL_HOST[0] && REMO_LOCAL_UP[0] && REMO_LOCAL_DOWN[0] && REMO_LOCAL_WARM[0] && REMO_LOCAL_COOL[0]);
@@ -685,7 +689,7 @@ void showAutomationOutcome(light::Id id, bool issue, bool recovered) {
         page = Page::Automation;
         editingAutomationTimes = false;
     } else if (recovered && !automationIssues[0] && !automationIssues[1]) {
-        page = Page::Environment;
+        page = Page::Muse;
         editingAutomationTimes = false;
     }
 }
@@ -701,9 +705,10 @@ void updateLighting() {
         if (page == Page::Environment) redrawLighting();
     }
     if (environmentResults && updateEnvironmentHistory(time(nullptr)) && page == Page::Environment) redrawLighting();
+    const bool museChanged = muse_dashboard::update(!busy[0] && !busy[1]);
     static String lastClock;
     String clock=footerClock();
-    if (clock!=lastClock) { lastClock=clock; redrawLighting(); }
+    if (clock!=lastClock || (museChanged && page==Page::Muse)) { lastClock=clock; redrawLighting(); }
     Result result;
     if (results && xQueueReceive(results, &result, 0) == pdTRUE) {
         if (result.kind == ResultKind::RetryLog) {
@@ -758,27 +763,40 @@ void updateLighting() {
     }
     const auto touch = M5.Touch.getDetail();
     const uint32_t now = millis();
-    if (touch.isPressed() || touch.wasPressed()) lastTouchAt = now;
-    if (page != Page::Environment && !automationIssues[0] && !automationIssues[1] &&
-        now - lastTouchAt >= kReturnToEnvironmentMs) {
-        page = Page::Environment;
+    static bool touched = false, dimmed = false;
+    if (touch.isPressed() || touch.wasPressed()) {
+        touched = true;
+        lastTouchAt = now;
+    }
+    if (now-lastTouchAt >= kReturnToMuseMs) touched = false;
+    const bool dim = habits::dim(time(nullptr), automationSettings().wake, touched);
+    if (dim != dimmed) {
+        dimmed = dim;
+        M5.Display.setBrightness(dim ? 24 : 128);
+    }
+    if (page != Page::Muse && !automationIssues[0] && !automationIssues[1] &&
+        now - lastTouchAt >= kReturnToMuseMs) {
+        page = Page::Muse;
         editingAutomationTimes = false;
         redrawLighting();
     }
     if (!touch.wasPressed()) return;
     // CoreS3 SE's touch panel extends 40 pixels below the visible LCD.
     if (touch.y >= 240 && touch.y < 280 && touch.x >= 0 && touch.x < 320) {
-        page = static_cast<Page>(touch.x * 3 / 320);
+        page = navigation::stripTarget(page, touch.x);
         editingAutomationTimes = false;
         redrawLighting();
         return;
     }
     if (touch.y >= 8 && touch.y < 34 && touch.x >= 8 && touch.x < 280) {
-        page = static_cast<Page>((touch.x - 8) / 92);
+        const Page target = static_cast<Page>((touch.x - 8) / tabWidth);
+        if (page == Page::Muse && target == Page::Muse) muse_dashboard::onTabPress();
+        page = target;
         editingAutomationTimes = false;
         redrawLighting();
         return;
     }
+    if (page == Page::Muse) return;
     if (page == Page::Automation) {
         if (touch.x < 8 || touch.x >= 312) return;
         if (editingAutomationTimes) {

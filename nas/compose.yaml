@@ -1,0 +1,23 @@
+services:
+  habits:
+    image: python:3.13-alpine
+    network_mode: host
+    user: "${HABITS_UID:?set service uid}:${HABITS_GID:?set service gid}"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      HABITS_STATE_DIR: /state
+      HABITS_BIND: "${HABITS_BIND:?set LAN bind address}"
+      HABITS_PORT: "${HABITS_PORT:-8443}"
+      HABITS_CERT_FILE: /run/habits/server.pem
+      HABITS_KEY_FILE: /run/habits/server.key
+      HABITS_TOKEN_FILE: /run/habits/reader
+      HABITS_WRITER_FILE: "${HABITS_WRITER_FILE:-}"
+    volumes:
+      - ./habits.py:/app/habits.py:ro
+      - ./private:/run/habits:ro
+      - ./state:/state:rw
+    command: ["python3", "-IB", "/app/habits.py", "serve"]
