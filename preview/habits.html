@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>今日の習慣 · CoreS3 SE 画面案</title>
+<style>
+*{box-sizing:border-box}
+body{background:#eef1ec;color:#203b34;margin:0;font:14px 'Hiragino Sans',sans-serif}
+main{max-width:1104px;margin:auto;padding:34px 32px}
+header,section,.line,footer,nav,.next,.focus,.row,.small{display:flex;align-items:center}
+header,.line,footer{justify-content:space-between}
+header{border-bottom:1px solid #c7d2ca;padding-bottom:20px}
+h1{font-size:25px;margin:0} small{font:600 11px system-ui;letter-spacing:.14em;color:#55776a}
+section{justify-content:space-between;gap:24px;align-items:flex-start;flex-wrap:wrap}
+h2{font-size:17px;margin:24px 0 13px;font-weight:600}
+em{font:600 13px system-ui;color:#56806b;margin-right:12px}
+.frame{background:#25332f;border-radius:20px;padding:12px;box-shadow:0 9px 18px #172f271a;width:504px;height:384px}
+.screen{width:320px;height:240px;background:#111e1c;color:#e9f0e9;transform:scale(1.5);transform-origin:top left;border-radius:5px;overflow:hidden;font-size:12px;font-weight:500;position:relative;font-variant-numeric:tabular-nums}
+nav{padding:8px;gap:4px;height:42px;color:#95aba0}
+nav span{width:64px;text-align:center;line-height:26px}
+nav span:first-child{background:#30434c;color:#e9f0e9;border-radius:6px}
+nav svg{margin-left:4px;color:#b9d58d}
+article{margin:0 10px}
+.row{height:45px;gap:10px;padding:0 5px}
+.row+.row,.small+.small{border-top:1px solid #2a3c36}
+svg{flex:none}
+b{font-size:16px;font-weight:600}
+.detail{color:#afc2b9;line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:182px}
+.state{margin-left:auto;display:flex;align-items:center;gap:5px;font-size:16px}
+.done{color:#b9e699}.rest,.skipped,.unknown{color:#a0b2aa}
+.skipped{font-size:12px}
+.next{height:32px;margin-top:5px;background:#253832;color:#dbe7dc;border-radius:6px;padding:0 9px;gap:9px}
+.next b,.next svg{color:#f3cd91}
+footer{height:21px;border-top:1px solid #25302c;position:absolute;bottom:0;left:10px;right:10px;color:#c8dda7}
+time{font-size:16px;color:#95aba0}
+.focus{background:#243e37;padding:0 11px;height:68px;gap:12px;border-radius:7px}
+.focus .detail{color:#e9f0e9;font-size:16px;line-height:24px;max-width:220px}
+.focus .line{color:#c8dda7;margin-bottom:3px}
+.small{height:32px;gap:8px;padding:0 5px}
+.small .detail{max-width:120px}
+.small .state{font-size:12px}
+p{color:#536e63;font-size:13px;margin:16px 0;line-height:1.8}
+button{font:inherit;border:1px solid #c2d0c6;padding:8px 14px;border-radius:8px;background:transparent;color:inherit;cursor:pointer;margin:4px}
+button[aria-pressed=true]{background:#254b40;color:white}
+.controls{margin-top:14px}
+.night{filter:brightness(.54)}
+@media(max-width:1090px){section{justify-content:center}header{flex-wrap:wrap;gap:12px}}
+@media(max-width:570px){main{padding:20px 6px}.frame{width:332px;height:252px;padding:6px;border-radius:10px}.screen{transform:none}figure{max-width:332px}h1{font-size:20px}}
+figure{margin:0}
+.avatar{position:absolute;left:0;top:49px;width:120px;height:120px}
+figure:first-child .row{margin-left:108px;padding-left:0;gap:6px}
+figure:first-child .detail{max-width:155px}
+figure:first-child .row>div{min-width:0}
+figure:first-child .state{flex:none}
+</style>
+<main>
+<header><h1>今日の習慣</h1><small>CoreS3 SE　 /　 320 × 240</small></header>
+<section>
+<figure><h2><em>A</em>Muse と一覧で見る</h2><div class="frame"><div class="screen"></div></div>
+<p>いつも同じ位置で、右端を見れば残りがわかります。</p></figure>
+<figure><h2><em>B</em>ひとつに集中する</h2><div class="frame"><div class="screen"></div></div>
+<p>未完了の先頭を大きく表示。済んだら次の項目に入れ替わります。</p></figure>
+</section>
+<div class="controls" role="group" aria-label="架空の表示例"></div>
+<p>架空のデータを使った表示専用の比較です。上のボタンで両案を切り替えられます。夜間の明るさはイメージです。</p>
+</main>
+<script>
+const paths={
+ wifi:'M3 9 Q12 1 21 9 M6.5 13 Q12 8 17.5 13 M11 17h2',
+ done:'M4 12l5 5L20 6',pending:'M21 12a9 9 0 1 0-18 0 9 9 0 1 0 18 0',
+ rest:'M8 6v12m8-12v12',skipped:'M4 6l10 6-10 6zM18 6v12',unknown:'M5 12h14'
+};
+// Material Design Icons by Pictogrammers, device uses 8-bit alpha masks.
+// See ../licenses/MaterialDesignIcons.txt and ../licenses/Apache-2.0.txt.
+const mdi={
+ cleaning: [24,'M19.36,2.72L20.78,4.14L15.06,9.85C16.13,11.39 16.28,13.24 15.38,14.44L9.06,8.12C10.26,7.22 12.11,7.37 13.65,8.44L19.36,2.72M5.93,17.57C3.92,15.56 2.69,13.16 2.35,10.92L7.23,8.83L14.67,16.27L12.58,21.15C10.34,20.81 7.94,19.58 5.93,17.57Z'],
+ exercise: [24,'M20.57,14.86L22,13.43L20.57,12L17,15.57L8.43,7L12,3.43L10.57,2L9.14,3.43L7.71,2L5.57,4.14L4.14,2.71L2.71,4.14L4.14,5.57L2,7.71L3.43,9.14L2,10.57L3.43,12L7,8.43L15.57,17L12,20.57L13.43,22L14.86,20.57L16.29,22L18.43,19.86L19.86,21.29L21.29,19.86L19.86,18.43L22,16.29L20.57,14.86Z'],
+ duolingo: [24,'M12 21.5C10.65 20.65 8.2 20 6.5 20C4.85 20 3.15 20.3 1.75 21.05C1.65 21.1 1.6 21.1 1.5 21.1C1.25 21.1 1 20.85 1 20.6V6C1.6 5.55 2.25 5.25 3 5C4.11 4.65 5.33 4.5 6.5 4.5C8.45 4.5 10.55 4.9 12 6C13.45 4.9 15.55 4.5 17.5 4.5C18.67 4.5 19.89 4.65 21 5C21.75 5.25 22.4 5.55 23 6V20.6C23 20.85 22.75 21.1 22.5 21.1C22.4 21.1 22.35 21.1 22.25 21.05C20.85 20.3 19.15 20 17.5 20C15.8 20 13.35 20.65 12 21.5M12 8V19.5C13.35 18.65 15.8 18 17.5 18C18.7 18 19.9 18.15 21 18.5V7C19.9 6.65 18.7 6.5 17.5 6.5C15.8 6.5 13.35 7.15 12 8M13 11.5C14.11 10.82 15.6 10.5 17.5 10.5C18.41 10.5 19.26 10.59 20 10.78V9.23C19.13 9.08 18.29 9 17.5 9C15.73 9 14.23 9.28 13 9.84V11.5M17.5 11.67C15.79 11.67 14.29 11.93 13 12.46V14.15C14.11 13.5 15.6 13.16 17.5 13.16C18.54 13.16 19.38 13.24 20 13.4V11.9C19.13 11.74 18.29 11.67 17.5 11.67M20 14.57C19.13 14.41 18.29 14.33 17.5 14.33C15.67 14.33 14.17 14.6 13 15.13V16.82C14.11 16.16 15.6 15.83 17.5 15.83C18.54 15.83 19.38 15.91 20 16.07V14.57Z'],
+ bell: [24,'M21,19V20H3V19L5,17V11C5,7.9 7.03,5.17 10,4.29C10,4.19 10,4.1 10,4A2,2 0 0,1 12,2A2,2 0 0,1 14,4C14,4.1 14,4.19 14,4.29C16.97,5.17 19,7.9 19,11V17L21,19M14,21A2,2 0 0,1 12,23A2,2 0 0,1 10,21']
+};
+function icon(k,n=20){
+ if(mdi[k]){
+  const [size,path]=mdi[k];
+  return `<svg width="${n}" height="${n}" viewBox="0 0 ${size} ${size}" fill="currentColor" aria-hidden="true"><path d="${path}"/></svg>`;
+ }
+ return `<svg width="${n}" height="${n}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${k==='done'?3:1.8}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[k]}"/></svg>`;
+}
+const labels={done:'済',pending:'まだ',rest:'休み',skipped:'スキップ',unknown:'不明'};
+const scenarios=[
+ ['日中','pending pending done','14:10','15:00','掃除の声かけ'],
+ ['休みの日','done rest pending','18:05','19:30','語学の声かけ'],
+ ['すべて完了','done done done','21:15'],
+ ['夜間','done skipped done','23:10'],
+ ['取得失敗','done pending done','16:20','17:30','運動の声かけ','前回の表示・再取得中'],
+ ['日付変更直後','unknown unknown unknown','00:01','','','今日のデータを待っています']
+];
+const tabs='<nav><span>Muse</span><span>環境</span><span>自動制御</span><span>リモコン</span>'+icon('wifi',24)+'</nav>';
+function show(i){
+ const [,states,clock,at,next,message]=scenarios[i];
+ const items=[['cleaning','掃除','玄関と廊下'],['exercise','運動','ストレッチ'],['duolingo','Duolingo','12分']].map(([key,name,hint],j)=>{
+  const s=states.split(' ')[j];
+  const detail=s==='unknown'?'—':s==='rest'?'休養日':s==='skipped'?'今日は見送り':j===2&&s==='pending'?'今日のレッスン':hint;
+  const state=`<span class="state ${s}">${icon(s,16)}${labels[s]}</span>`;
+  return {key,name,detail,s,state};
+ });
+ const count=items.filter(x=>x.s==='done').length;
+ const notice=message||`デモ　今日の習慣　${count} / ${items.filter(x=>x.s!=='rest').length} 済`;
+ const reminder=`<div class="next">${icon('bell',16)}${at?'<b>'+at+'</b>'+next:i===5?'予定を確認中':'次の予定はありません'}</div>`;
+ document.querySelectorAll('.screen').forEach((el,index)=>{
+  el.classList.toggle('night',i===3||i===5);
+  let body='';
+  const first=items.find(x=>x.s==='pending');
+  if(index && first){
+   body=`<div class="focus">${icon(first.key,30)}<div><div class="line">次にやること　/　${first.name}</div><div class="detail">${first.detail}</div></div></div>`;
+   for(const x of items.filter(x=>x!==first)) body+=`<div class="small">${icon(x.key,16)}${x.name}<span class="detail">${x.detail}</span>${x.state}</div>`;
+  } else {
+   for(const x of items) body+=`<div class="row">${icon(x.key,22)}<div><b>${x.name}</b><div class="detail">${x.detail}</div></div>${x.state}</div>`;
+  }
+  el.innerHTML=tabs+(index?'':'<img class="avatar" src="muse-avatar.png" alt="Muse">')+'<article>' +body+reminder+'</article><footer>'+notice+'<time>'+clock+'</time></footer>';
+ });
+ document.querySelectorAll('button').forEach((b,j)=>b.setAttribute('aria-pressed',i===j));
+}
+scenarios.forEach(([title],i)=>{
+ const b=document.createElement('button');
+ b.textContent=title;b.onclick=()=>show(i);
+ document.querySelector('.controls').append(b);
+});
+show(0);
+</script>
+</html>

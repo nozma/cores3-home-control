@@ -34,3 +34,9 @@ __pycache__/
 
 # Logs
 *.log
+
+# Read-only habits endpoint
+habits_secrets.h
+nas/private/
+nas/state/
+!nas/.env.example
